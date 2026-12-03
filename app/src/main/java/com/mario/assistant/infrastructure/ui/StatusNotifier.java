@@ -29,7 +29,7 @@ public final class StatusNotifier {
     public Notification build(String text) {
         return new Notification.Builder(context, CHANNEL_STATUS)
                 .setSmallIcon(android.R.drawable.ic_menu_view)
-                .setContentTitle("Mario 任务助手")
+                .setContentTitle("森果")
                 .setContentText(text)
                 .setOngoing(true)
                 .build();

@@ -175,7 +175,7 @@ public final class MainActivity extends Activity {
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
         ImageView q1 = blockIcon(20);
         ImageView q2 = blockIcon(20);
-        TextView title = MarioTheme.label(this, "MARIO 任务助手", 24, 0xFFFFFFFF);
+        TextView title = MarioTheme.label(this, "森果 SENGO", 24, 0xFFFFFFFF);
         titleRow.addView(q1);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-2, -2);
         tlp.leftMargin = MarioTheme.dp(this, 10);

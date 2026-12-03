@@ -1,6 +1,8 @@
 package com.mario.assistant;
 
 import com.mario.assistant.domain.forest.EnergyPagePolicy;
+import com.mario.assistant.domain.model.Bounds;
+import com.mario.assistant.domain.model.TextBlock;
 
 import org.junit.Test;
 import java.util.Arrays;
@@ -19,6 +21,22 @@ public class EnergyPagePolicyTest {
         assertFalse(EnergyPagePolicy.isCollectAll("用道具"));
         assertFalse(EnergyPagePolicy.isCollectAll("一键收 用道具"));
         assertFalse(EnergyPagePolicy.isCollectAll(null));
+        assertTrue(EnergyPagePolicy.isCollectAll("一 键，收！"));
+        assertFalse(EnergyPagePolicy.isCollectAll("一键收，去下单"));
+    }
+
+    @Test public void collectCandidatesRequireConfidenceAndEntireBoxWithinRoi() {
+        Bounds roi = EnergyPagePolicy.collectButtonRoi(1200, 2608);
+        assertTrue(EnergyPagePolicy.isCollectCandidate(
+                new TextBlock("一键收", 930, 1500, 1100, 1560, 0.9f), roi));
+        assertFalse(EnergyPagePolicy.isCollectCandidate(
+                new TextBlock("一键收", 930, 1500, 1100, 1560, 0.69f), roi));
+        assertFalse(EnergyPagePolicy.isCollectCandidate(
+                new TextBlock("一键收", 880, 1500, 1100, 1560, 0.9f), roi));
+        assertFalse(EnergyPagePolicy.isCollectCandidate(
+                new TextBlock("一键收", 930, 1500, 1100, 1560, Float.NaN), roi));
+        assertFalse(EnergyPagePolicy.isCollectCandidate(
+                new TextBlock("一键收去下单", 930, 1500, 1100, 1560, 0.9f), roi));
     }
 
     @Test public void cardDialogRequiresTitleAndUseAction() {

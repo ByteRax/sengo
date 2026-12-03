@@ -30,10 +30,14 @@ public final class A11yScreenshot {
             @Override public void onSuccess(android.accessibilityservice.AccessibilityService.ScreenshotResult result) {
                 HardwareBuffer buffer = result.getHardwareBuffer();
                 Bitmap bitmap = null;
+                Bitmap hardware = null;
                 try {
-                    Bitmap hardware = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
+                    hardware = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
                     if (hardware != null) bitmap = hardware.copy(Bitmap.Config.ARGB_8888, false);
+                } catch (RuntimeException ignored) {
+                    // 复制失败交由截图失败回调处理。
                 } finally {
+                    if (hardware != null) hardware.recycle();
                     buffer.close();
                 }
                 if (bitmap == null) callback.onFailure(-1);

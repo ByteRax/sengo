@@ -45,6 +45,7 @@ public final class ForestEnergyRunner implements TaskRunner {
     private long startedAtMs;
     private long stageAt;
     private long lastActionAt;
+    private boolean gesturePending;
 
     private int bubblesTapped;
     private int selfEmptyRounds;
@@ -62,6 +63,7 @@ public final class ForestEnergyRunner implements TaskRunner {
     private int cardCloseTries;
     private int messageCloseTries;
     private int wateringCloseTries;
+    private int emptyOcrFrames;
 
     @Override public String id() { return "forest-energy"; }
 
@@ -86,6 +88,17 @@ public final class ForestEnergyRunner implements TaskRunner {
             stop("森林能量：超时停止；已点「一键收」" + collectTaps + " 次，走完 "
                     + visitedFriends + " 位好友，自收气泡 " + bubblesTapped + " 个。");
             return;
+        }
+        if (gesturePending) {
+            if (now - lastActionAt > 10000) stop("森林能量：手势回调超时，已停止。");
+            return;
+        }
+        if (stage > 0 && stage < 4) {
+            String foreground = host.env().foreground();
+            if (!foreground.isEmpty() && !ALIPAY.equals(foreground)) {
+                stop("森林能量：已离开支付宝，已停止。");
+                return;
+            }
         }
         if (host.ocr().busy()) return;
         try {
@@ -117,7 +130,8 @@ public final class ForestEnergyRunner implements TaskRunner {
         if (now - lastActionAt < ACTION_SETTLE_MS) return;
         lastActionAt = now;
         host.ocr().recognize(boxes -> {
-            if (!token.isCurrent() || stage != 0) return;
+            if (!validOcrFrame(0, now)) return;
+            if (!hasOcrResult(boxes)) return;
             List<String> texts = texts(boxes);
             if (EnergyPagePolicy.isForestHome(texts)) {
                 stage = 1;
@@ -126,9 +140,9 @@ public final class ForestEnergyRunner implements TaskRunner {
                 return;
             }
             if (hasAny(texts, "扫一扫", "收付款", "卡包")) {
-                UiTree tree = host.trees().capture();
-                AccessibilityNodeInfo icon = tree.findClickableText("蚂蚁森林");
-                if (icon != null && host.uiActions().clickNodeOrParent(icon)) {
+                UiTree freshTree = host.trees().capture();
+                AccessibilityNodeInfo forestIcon = freshTree.findClickableText("蚂蚁森林");
+                if (forestIcon != null && host.uiActions().clickNodeOrParent(forestIcon)) {
                     log("森林能量：已点击「蚂蚁森林」入口。");
                     return;
                 }
@@ -149,7 +163,8 @@ public final class ForestEnergyRunner implements TaskRunner {
         if (now - lastActionAt < TAP_SETTLE_MS) return;
         lastActionAt = now;
         host.ocr().recognize(boxes -> {
-            if (!token.isCurrent() || stage != 1) return;
+            if (!validOcrFrame(1, now)) return;
+            if (!hasOcrResult(boxes)) return;
             List<String> texts = texts(boxes);
             if (!EnergyPagePolicy.isForestHome(texts)) {
                 // 真机踩到：部分「立得5g」推广气泡点开会跳到购物页；离开主页就先退回再定位
@@ -186,7 +201,8 @@ public final class ForestEnergyRunner implements TaskRunner {
         if (host.ocr().busy()) return;
         stageAt = now;
         host.ocr().recognize(boxes -> {
-            if (!token.isCurrent() || stage != 2) return;
+            if (!validOcrFrame(2, now)) return;
+            if (!hasOcrResult(boxes)) return;
             if (!EnergyPagePolicy.isForestHome(texts(boxes))) {
                 stage = 0;
                 stageAt = host.now();
@@ -234,9 +250,21 @@ public final class ForestEnergyRunner implements TaskRunner {
     private void collectFriends(long now) {
         if (now - lastActionAt < ACTION_SETTLE_MS) return;
         lastActionAt = now;
-        host.ocr().recognize(boxes -> {
-            if (!token.isCurrent() || stage != 3) return;
+        int screenWidth = host.env().screenWidth();
+        int screenHeight = host.env().screenHeight();
+        Bounds roi = EnergyPagePolicy.collectButtonRoi(screenWidth, screenHeight);
+        host.ocr().recognizeWithRoi(roi, screenWidth, screenHeight, boxes -> {
+            if (!validOcrFrame(3, now)) return;
+            if (!hasOcrResult(boxes)) return;
             List<String> texts = texts(boxes);
+            if (EnergyPagePolicy.isRewardSheet(texts)) {
+                if (++rewardCloseTries <= 3) {
+                    log("森林能量：奖励弹窗遮挡，先等它自动消失（" + rewardCloseTries + "/3）。");
+                } else {
+                    stop("森林能量：奖励弹窗持续遮挡，请手动处理后重试。");
+                }
+                return;
+            }
             if (EnergyPagePolicy.isWateringPanel(texts)) {
                 if (++wateringCloseTries > 3) {
                     stop("森林能量：浇水面板无法关闭，请手动处理后重试。");
@@ -313,7 +341,7 @@ public final class ForestEnergyRunner implements TaskRunner {
                     friendPageMisses = 0;
                     tap(treeCollect);
                     log("森林能量：好友森林页（第 " + (visitedFriends + 1) + " 位），已点击「一键收」（第 "
-                            + tapsOnFriend + " 次）。");
+                            + tapsOnFriend + " 次，坐标 " + treeCollect.centerX() + "," + treeCollect.centerY() + "）。");
                     return;
                 }
                 if (treeCollect == null && ++collectMisses < EMPTY_GRACE_FRAMES) return;
@@ -340,7 +368,8 @@ public final class ForestEnergyRunner implements TaskRunner {
                 return;
             }
             TextBlock collect = findCollectAll(boxes);
-            if (collect != null && EnergyPagePolicy.canCollectAgain(tapsOnFriend)) {
+            if (collect != null && EnergyPagePolicy.isFriendPage(texts)
+                    && EnergyPagePolicy.canCollectAgain(tapsOnFriend)) {
                 collectMisses = 0;
                 rewardCloseTries = 0;
                 tapsOnFriend++;
@@ -352,7 +381,7 @@ public final class ForestEnergyRunner implements TaskRunner {
                 return;
             }
             if (collect == null && tapsOnFriend > 0 && ++collectMisses < EMPTY_GRACE_FRAMES) return;
-            if (collect != null || tapsOnFriend > 0) {
+            if ((collect != null || tapsOnFriend > 0) && EnergyPagePolicy.isFriendPage(texts)) {
                 // 按钮已点满两次仍可点，或按钮已消失（说明收完了）：换下一位
                 swipeUp();
                 return;
@@ -413,12 +442,14 @@ public final class ForestEnergyRunner implements TaskRunner {
     }
 
     private void swipeUp() {
+        lastActionAt = host.now();
+        gesturePending = true;
         int width = host.env().screenWidth();
         int height = host.env().screenHeight();
         // 走「上划找更多能量」原生翻页；几何必须走安全通道（friendCanvasSwipe），旧终点 (0.5w,0.25h)
         // 落在气泡带内，真机曾被判定为点击气泡误开「限时双击卡」。
         int[] swipe = EnergyPagePolicy.friendCanvasSwipe(width, height);
-        host.gestures().swipe(swipe[0], swipe[1], swipe[2], swipe[3], 400, NO_OP);
+        host.gestures().swipe(swipe[0], swipe[1], swipe[2], swipe[3], 400, gestureCallback);
         visitedFriends++;
         tapsOnFriend = 0;
         collectMisses = 0;
@@ -451,25 +482,59 @@ public final class ForestEnergyRunner implements TaskRunner {
 
     private TextBlock findCollectAll(List<TextBlock> boxes) {
         if (boxes == null) return null;
+        Bounds roi = EnergyPagePolicy.collectButtonRoi(host.env().screenWidth(), host.env().screenHeight());
+        TextBlock candidate = null;
         for (TextBlock box : boxes) {
-            if (box == null || box.text == null) continue;
-            if (!EnergyPagePolicy.isCollectAll(box.text)) continue;
-            if (!allow(ActionGuard.Surface.ENERGY_PAGE, box.text)) continue;
-            return box;
+            if (!EnergyPagePolicy.isCollectCandidate(box, roi)) continue;
+            if (candidate != null) {
+                Diag.w(TAG, "multiple collect candidates in ROI; refusing to tap");
+                return null;
+            }
+            candidate = box;
         }
-        return null;
+        if (candidate == null || !allow(ActionGuard.Surface.ENERGY_PAGE, candidate.text)) return null;
+        Diag.i(TAG, "collect ROI hit: " + candidate.text + " bounds="
+                + new Bounds(candidate.left, candidate.top, candidate.right, candidate.bottom)
+                + " confidence=" + candidate.confidence);
+        return candidate;
+    }
+
+    private boolean hasOcrResult(List<TextBlock> boxes) {
+        if (boxes != null && !boxes.isEmpty()) {
+            emptyOcrFrames = 0;
+            return true;
+        }
+        if (++emptyOcrFrames >= 5) stop("森林能量：连续无法识别页面，已停止，请检查 OCR 模型和日志。");
+        return false;
+    }
+
+    private boolean validOcrFrame(int expectedStage, long requestedAt) {
+        if (finished || !token.isCurrent() || stage != expectedStage) return false;
+        if (!ALIPAY.equals(host.env().foreground())) {
+            stop("森林能量：识别期间已离开支付宝，已停止。");
+            return false;
+        }
+        if (host.now() - requestedAt > 5000) {
+            Diag.w(TAG, "discarding stale OCR frame");
+            return hasOcrResult(null);
+        }
+        return true;
     }
 
     private void tap(TextBlock box) {
-        host.gestures().tap(new Bounds(box.left, box.top, box.right, box.bottom), 80, NO_OP);
+        lastActionAt = host.now();
+        gesturePending = true;
+        host.gestures().tap(new Bounds(box.left, box.top, box.right, box.bottom), 80, gestureCallback);
     }
 
     private void tapAt(int x, int y) {
+        lastActionAt = host.now();
+        gesturePending = true;
         int width = host.env().screenWidth();
         int height = host.env().screenHeight();
         int cx = Math.max(1, Math.min(width - 2, x));
         int cy = Math.max(1, Math.min(height - 2, y));
-        host.gestures().tap(new Bounds(cx - 20, cy - 20, cx + 20, cy + 20), 80, NO_OP);
+        host.gestures().tap(new Bounds(cx - 20, cy - 20, cx + 20, cy + 20), 80, gestureCallback);
     }
 
     private static List<String> texts(List<TextBlock> boxes) {
@@ -523,9 +588,18 @@ public final class ForestEnergyRunner implements TaskRunner {
         host.log().save(message);
     }
 
-    private final Gestures.Callback NO_OP = new Gestures.Callback() {
-        @Override public void onCompleted() { }
-        @Override public void onCancelled() { }
-        @Override public void onRejected() { }
+    private final Gestures.Callback gestureCallback = new Gestures.Callback() {
+        @Override public void onCompleted() {
+            if (!token.isCurrent() || finished) return;
+            gesturePending = false;
+            lastActionAt = host.now();
+        }
+        @Override public void onCancelled() { failed(); }
+        @Override public void onRejected() { failed(); }
+        private void failed() {
+            if (!token.isCurrent() || finished) return;
+            gesturePending = false;
+            stop("森林能量：手势未完成，已停止。");
+        }
     };
 }

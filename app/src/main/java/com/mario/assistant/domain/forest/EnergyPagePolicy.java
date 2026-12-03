@@ -1,5 +1,8 @@
 package com.mario.assistant.domain.forest;
 
+import com.mario.assistant.domain.model.Bounds;
+import com.mario.assistant.domain.model.RoiGeometry;
+import com.mario.assistant.domain.model.TextBlock;
 import java.util.List;
 import java.util.regex.Pattern;
 
@@ -29,8 +32,21 @@ public final class EnergyPagePolicy {
     /** 收集全部能量的入口按钮。 */
     public static boolean isCollectAll(String text) {
         if (text == null) return false;
-        String normalized = text.replaceAll("\\s+", "");
+        String normalized = text.replaceAll("[\\s\\p{Punct}，。！？、；：‘’“”]+", "");
         return normalized.equals("一键收") || normalized.equals("一键收能量");
+    }
+
+    /** 基于已记录的右侧按钮栏，最终区域仍须在不同设备上复测。 */
+    public static Bounds collectButtonRoi(int width, int height) {
+        return RoiGeometry.fromRatios(width, height, 0.74, 0.15, 1.0, 0.90);
+    }
+
+    public static boolean isCollectCandidate(TextBlock box, Bounds roi) {
+        return box != null && roi != null && !roi.isEmpty() && box.hasBounds()
+                && Float.isFinite(box.confidence) && box.confidence >= 0.7f
+                && box.left >= roi.left && box.top >= roi.top
+                && box.right <= roi.right && box.bottom <= roi.bottom
+                && isCollectAll(box.text);
     }
 
     /** 道具确认弹窗必须同时识别标题和使用按钮，不能把好友页的「用道具」当作弹窗。 */
