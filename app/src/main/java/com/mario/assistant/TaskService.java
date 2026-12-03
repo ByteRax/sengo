@@ -8,8 +8,7 @@ import com.mario.assistant.infrastructure.a11y.A11yScreenshot;
 import com.mario.assistant.infrastructure.a11y.Gestures;
 import com.mario.assistant.infrastructure.a11y.UiActions;
 import com.mario.assistant.infrastructure.a11y.UiTreeSource;
-import com.mario.assistant.infrastructure.ocr.PaddleOcrTextReader;
-import com.mario.assistant.infrastructure.ocr.ScreenshotTextReader;
+import com.mario.assistant.infrastructure.ocr.MlKitTextReader;
 import com.mario.assistant.infrastructure.system.DeviceEnvironment;
 import com.mario.assistant.infrastructure.ui.Diag;
 import com.mario.assistant.infrastructure.ui.RunLog;
@@ -36,7 +35,7 @@ public final class TaskService extends AccessibilityService implements RunHost {
     private UiTreeSource trees;
     private UiActions uiActions;
     private Gestures gestures;
-    private ScreenshotTextReader ocr;
+    private MlKitTextReader ocr;
     private DeviceEnvironment env;
     private RunLog runLog;
     private StatusNotifier notifier;
@@ -59,9 +58,9 @@ public final class TaskService extends AccessibilityService implements RunHost {
         uiActions = new UiActions(this);
         gestures = new Gestures((gesture, callback, handler) ->
                 dispatchGesture(gesture, callback, handler), scanHandler);
-        ocr = new ScreenshotTextReader(new A11yScreenshot(
+        ocr = new MlKitTextReader(new A11yScreenshot(
                 (executor, callback) -> takeScreenshot(Display.DEFAULT_DISPLAY, executor, callback),
-                scanHandler), scanHandler, new PaddleOcrTextReader(this));
+                scanHandler), scanHandler);
         coordinator = new RunCoordinator(this);
     }
     static TaskService connected() { return instance; }
@@ -110,7 +109,7 @@ public final class TaskService extends AccessibilityService implements RunHost {
     @Override public UiTreeSource trees() { return trees; }
     @Override public UiActions uiActions() { return uiActions; }
     @Override public Gestures gestures() { return gestures; }
-    @Override public ScreenshotTextReader ocr() { return ocr; }
+    @Override public MlKitTextReader ocr() { return ocr; }
     @Override public RunLog log() { return runLog; }
     @Override public void startForeground() { startRunForeground(); }
     @Override public void stopForeground() { stopRunForeground(); }
@@ -129,13 +128,11 @@ public final class TaskService extends AccessibilityService implements RunHost {
     }
     @Override public void onDestroy() {
         Diag.i("MarioAdDiag", "onDestroy");
-        // 在扫描线程串行失效任务与关闭 OCR，避免与截图回调并发更改代际状态。
-        Runnable cleanup = () -> {
+        if (scanHandler != null) {
             if (coordinator != null) coordinator.detach();
-            if (ocr != null) ocr.close();
-            if (scanThread != null) scanThread.quitSafely();
-        };
-        if (scanHandler == null || !scanHandler.post(cleanup)) cleanup.run();
+        }
+        if (ocr != null) ocr.close();
+        if (scanThread != null) scanThread.quitSafely();
         if (instance == this) instance = null;
         super.onDestroy();
     }

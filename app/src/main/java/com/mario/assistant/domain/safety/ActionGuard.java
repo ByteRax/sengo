@@ -1,6 +1,5 @@
 package com.mario.assistant.domain.safety;
 
-import com.mario.assistant.domain.forest.EnergyPagePolicy;
 /**
  * 所有点击文案的统一安全闸门。
  * 硬边界：绝不下单/支付/购买/充值/开通/借款/投保，绝不下载或安装应用；
@@ -32,7 +31,7 @@ public final class ActionGuard {
         String text = label == null ? "" : label.replace(" ", "").trim();
         if (text.isEmpty()) return Decision.deny("文案为空");
         if (surface == Surface.ENERGY_PAGE) {
-            return EnergyPagePolicy.isCollectAll(text) ? Decision.allow("一键收")
+            return text.contains("一键收") ? Decision.allow("一键收")
                     : Decision.deny("找能量页只允许「一键收」");
         }
         for (String forbidden : FORBIDDEN) {

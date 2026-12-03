@@ -4,7 +4,7 @@ import android.os.Handler;
 import com.mario.assistant.infrastructure.a11y.Gestures;
 import com.mario.assistant.infrastructure.a11y.UiActions;
 import com.mario.assistant.infrastructure.a11y.UiTreeSource;
-import com.mario.assistant.infrastructure.ocr.ScreenshotTextReader;
+import com.mario.assistant.infrastructure.ocr.MlKitTextReader;
 import com.mario.assistant.infrastructure.system.DeviceEnvironment;
 import com.mario.assistant.infrastructure.ui.RunLog;
 
@@ -16,7 +16,7 @@ public interface RunHost {
     UiTreeSource trees();
     UiActions uiActions();
     Gestures gestures();
-    ScreenshotTextReader ocr();
+    MlKitTextReader ocr();
     RunLog log();
     void startForeground();
     void stopForeground();
