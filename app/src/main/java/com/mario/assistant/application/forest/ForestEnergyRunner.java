@@ -59,6 +59,9 @@ public final class ForestEnergyRunner implements TaskRunner {
     private int lostFriendPage;
     private int friendPageMisses;
     private int rewardCloseTries;
+    private int cardCloseTries;
+    private int messageCloseTries;
+    private int wateringCloseTries;
 
     @Override public String id() { return "forest-energy"; }
 
@@ -73,7 +76,7 @@ public final class ForestEnergyRunner implements TaskRunner {
         this.token = token;
         this.gate = new ActionGate(host.log(), token);
         startedAtMs = host.now();
-        deadline = host.now() + 10 * 60 * 1000;
+        deadline = host.now() + 30 * 60 * 1000;
         log("森林能量已启动：先收自己树上的能量，再进「找能量」逐个好友一键收。");
     }
 
@@ -192,12 +195,11 @@ public final class ForestEnergyRunner implements TaskRunner {
             }
             TextBlock entry = rightmost(boxes, "找能量");
             if (entry != null && allow(ActionGuard.Surface.NAVIGATION, entry.text)) {
-                // OCR 框圈住的是「找能量 >」这串文字，比按钮热区偏右下约 1/4 框宽；
-                // 真机（1200x2670）实测热区中心在 (935~1000, 1712)，即框左移 0.28 框宽、上移 0.2 框高。
-                int w = entry.right - entry.left;
-                int h = entry.bottom - entry.top;
-                int x = entry.left - (int) (w * 0.28);
-                int y = entry.top - (int) (h * 0.2);
+                // 落点=OCR 框中心：真机（1200x2608）实测框中心即按钮热区中心；旧的 0.28 框宽左移
+                // 会点进按钮左缘外画布死区，页面不跳转（2026-11-22，规则在 EnergyPagePolicy 可单测）。
+                int[] tap = EnergyPagePolicy.energyEntryTapPoint(entry.left, entry.top, entry.right, entry.bottom);
+                int x = tap[0];
+                int y = tap[1];
                 log("森林能量：「找能量」框 (" + entry.left + "," + entry.top + ")-("
                         + entry.right + "," + entry.bottom + ")，点击 (" + x + "," + y + ")");
                 tapAt(x, y);
@@ -211,7 +213,14 @@ public final class ForestEnergyRunner implements TaskRunner {
                 log("森林能量：已点击「找能量」，开始逐个好友收取。");
                 return;
             }
-            if (++entryTries >= 3) {
+            // 入口识别不到但主页锚点在，多为 OCR 瞬时抖动或浮层/动画遮挡（真机 2026-11-22：
+            // 按钮明明在原位，连续 3 轮没读出导致整个 run 提前终止）。先容忍并按返回清一层浮层；
+            // 若本无浮层，back 会离开主页，由 stage 0 重新导航恢复。连续 8 轮仍找不到才收尾。
+            if (entryTries == 3) {
+                host.env().back();
+                log("森林能量：「找能量」入口连续识别不到，按返回尝试清除浮层。");
+            }
+            if (++entryTries >= 8) {
                 stop("森林能量：找不到「找能量」入口，请确认支付宝停留在蚂蚁森林主页。");
             }
         }, null);
@@ -227,6 +236,109 @@ public final class ForestEnergyRunner implements TaskRunner {
         lastActionAt = now;
         host.ocr().recognize(boxes -> {
             if (!token.isCurrent() || stage != 3) return;
+            List<String> texts = texts(boxes);
+            if (EnergyPagePolicy.isWateringPanel(texts)) {
+                if (++wateringCloseTries > 3) {
+                    stop("森林能量：浇水面板无法关闭，请手动处理后重试。");
+                    return;
+                }
+                if (wateringCloseTries == 1) { tapsOnFriend = 0; collectMisses = 0; }
+                TextBlock title = null;
+                for (TextBlock box : boxes) {
+                    if (box != null && box.text != null && box.text.contains("浇水") && box.text.contains("克数")) {
+                        title = box;
+                        break;
+                    }
+                }
+                int width = host.env().screenWidth();
+                int height = host.env().screenHeight();
+                if (title == null || title.centerY() < height * 0.35 || title.centerY() > height * 0.65) {
+                    stop("森林能量：无法安全定位浇水面板关闭按钮，请手动处理。");
+                    return;
+                }
+                tapAt((int) (width * 0.935), title.centerY());
+                log("森林能量：检测到浇水面板，尝试关闭（" + wateringCloseTries + "/3）。");
+                return;
+            }
+            wateringCloseTries = 0;
+            if (EnergyPagePolicy.isDoubleClickCardDialog(texts)) {
+                if (++cardCloseTries > 3) {
+                    stop("森林能量：道具弹窗无法关闭，请手动处理后重试。");
+                    return;
+                }
+                if (cardCloseTries == 1) { tapsOnFriend = 0; collectMisses = 0; }
+                // 真机 1200x2608：关闭叉在屏幕水平中线、约 70.2% 高处，远离「立即使用」。
+                tapAt(host.env().screenWidth() / 2, (int) (host.env().screenHeight() * 0.702));
+                log("森林能量：检测到限时双击卡弹窗，尝试关闭（" + cardCloseTries + "/3）。");
+                return;
+            }
+            cardCloseTries = 0;
+            if (EnergyPagePolicy.isMessagePanel(texts)) {
+                if (++messageCloseTries > 3) {
+                    stop("森林能量：留言面板无法关闭，请手动处理后重试。");
+                    return;
+                }
+                if (messageCloseTries == 1) { tapsOnFriend = 0; collectMisses = 0; }
+                int width = host.env().screenWidth();
+                int height = host.env().screenHeight();
+                TextBlock send = null;
+                for (TextBlock box : boxes) {
+                    if (box != null && box.text != null && box.text.replaceAll("\\s+", "").equals("发送")
+                            && box.centerX() > width * 0.65 && box.centerY() > height * 0.5
+                            && box.centerY() < height * 0.8) {
+                        send = box;
+                        break;
+                    }
+                }
+                if (send == null) {
+                    stop("森林能量：无法安全定位留言面板关闭按钮，请手动处理。");
+                    return;
+                }
+                tapAt((int) (width * 0.06), send.centerY());
+                log("森林能量：检测到留言面板，尝试关闭（" + messageCloseTries + "/3）。");
+                return;
+            }
+            messageCloseTries = 0;
+            // 好友森林页（翻页画布的每一屏）：只允许点「一键收」和「上划找更多能量」翻页，绝不做
+            // 其他交互——旧滑动终点落在气泡带上曾被判定为点击，误开「限时双击卡」（2026-11-22）。
+            // 这位好友收完/无可收后直接安全通道翻页进下一位，不再 back 回主页重进——
+            // 每次重新深链的加载时长不可接受（用户 2026-11-22 反馈）。
+            if (EnergyPagePolicy.isFriendTreePage(texts)) {
+                TextBlock treeCollect = findCollectAll(boxes);
+                if (treeCollect != null && EnergyPagePolicy.canCollectAgain(tapsOnFriend)) {
+                    collectMisses = 0;
+                    tapsOnFriend++;
+                    collectTaps++;
+                    emptyFriends = 0;
+                    friendPageMisses = 0;
+                    tap(treeCollect);
+                    log("森林能量：好友森林页（第 " + (visitedFriends + 1) + " 位），已点击「一键收」（第 "
+                            + tapsOnFriend + " 次）。");
+                    return;
+                }
+                if (treeCollect == null && ++collectMisses < EMPTY_GRACE_FRAMES) return;
+                collectMisses = 0;
+                if (treeCollect == null && tapsOnFriend == 0) emptyFriends++;
+                tapsOnFriend = 0;
+                friendPageMisses = 0;
+                if (EnergyPagePolicy.shouldStop(emptyFriends)) {
+                    stage = 4;
+                    stageAt = host.now();
+                    log("森林能量：连续 " + emptyFriends + " 位好友没有可收能量，准备收尾。");
+                    return;
+                }
+                // 正在离开的这位由 swipeUp() 计入 visitedFriends（那里也负责列表模式的计数），
+                // 这里只做预算预判，避免一次翻页计两次数（真机 2026-11-22：序号 +2 跳跃即此因）。
+                if (EnergyPagePolicy.reachedFriendBudget(visitedFriends + 1)) {
+                    stage = 4;
+                    stageAt = host.now();
+                    log("森林能量：已走完 " + visitedFriends + " 位好友（预算 "
+                            + EnergyPagePolicy.MAX_FRIENDS + "），准备收尾。");
+                    return;
+                }
+                swipeUp();
+                return;
+            }
             TextBlock collect = findCollectAll(boxes);
             if (collect != null && EnergyPagePolicy.canCollectAgain(tapsOnFriend)) {
                 collectMisses = 0;
@@ -239,12 +351,12 @@ public final class ForestEnergyRunner implements TaskRunner {
                         + tapsOnFriend + " 次）。");
                 return;
             }
+            if (collect == null && tapsOnFriend > 0 && ++collectMisses < EMPTY_GRACE_FRAMES) return;
             if (collect != null || tapsOnFriend > 0) {
                 // 按钮已点满两次仍可点，或按钮已消失（说明收完了）：换下一位
                 swipeUp();
                 return;
             }
-            List<String> texts = texts(boxes);
             if (!EnergyPagePolicy.isFriendPage(texts)) {
                 // 真机踩到：点「找能量」后常被「奖励」弹窗盖住，锚点识别不到；先等几帧再判断
                 if (++friendPageMisses < FRIEND_PAGE_GRACE_FRAMES) return;
@@ -303,7 +415,10 @@ public final class ForestEnergyRunner implements TaskRunner {
     private void swipeUp() {
         int width = host.env().screenWidth();
         int height = host.env().screenHeight();
-        host.gestures().swipe(width / 2, height * 3 / 4, width / 2, height / 4, 400, NO_OP);
+        // 走「上划找更多能量」原生翻页；几何必须走安全通道（friendCanvasSwipe），旧终点 (0.5w,0.25h)
+        // 落在气泡带内，真机曾被判定为点击气泡误开「限时双击卡」。
+        int[] swipe = EnergyPagePolicy.friendCanvasSwipe(width, height);
+        host.gestures().swipe(swipe[0], swipe[1], swipe[2], swipe[3], 400, NO_OP);
         visitedFriends++;
         tapsOnFriend = 0;
         collectMisses = 0;

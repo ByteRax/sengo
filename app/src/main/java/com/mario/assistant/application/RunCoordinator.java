@@ -2,7 +2,6 @@ package com.mario.assistant.application;
 
 import com.mario.assistant.infrastructure.ui.Diag;
 
-import java.util.ArrayDeque;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /** 同一时刻只允许一个任务运行；切换时先失效旧代际，再停止旧任务并启动新任务。 */
@@ -15,8 +14,6 @@ public final class RunCoordinator {
     private long lastTickAt;
     /** 当前 run 的启动时刻；用于「覆盖旧 run」时在日志里留下被覆盖方的运行时长。 */
     private long runStartedAt;
-    /** 一键自动化的待执行队列：当前任务自行收尾后按序接续；停止/异常/手动切换都会清空。 */
-    private final ArrayDeque<TaskRunner> pending = new ArrayDeque<>();
     private final Runnable loop = new Runnable() {
         @Override public void run() {
             TaskRunner runner = active;
@@ -48,15 +45,7 @@ public final class RunCoordinator {
     }
 
     public void start(TaskRunner runner) {
-        pending.clear();
         activate(runner);
-    }
-
-    /** 一键自动化：首个任务收尾后按序接续后续任务，前台服务保持到链尾。 */
-    public void startChain(TaskRunner first, TaskRunner... rest) {
-        pending.clear();
-        for (TaskRunner runner : rest) pending.add(runner);
-        activate(first);
     }
 
     private void activate(TaskRunner runner) {
@@ -75,7 +64,7 @@ public final class RunCoordinator {
         lastTickAt = 0;
         runStartedAt = host.now();
         Diag.i("MarioAdDiag", "run start id=" + runner.id() + " tick=" + runner.tickIntervalMs()
-                + " pending=" + pending.size());
+               );
         runner.onStart(host, new RunToken(next, generation::get));
         host.handler().postDelayed(loop, runner.initialDelayMs());
     }
@@ -83,7 +72,6 @@ public final class RunCoordinator {
     public void stop(String reason) {
         Diag.i("MarioAdDiag", "run stop active=" + (active == null ? "none" : active.id())
                 + " reason=" + reason);
-        pending.clear();
         detach();
         host.stopForeground();
         if (reason != null) host.log().save(reason);
@@ -107,19 +95,6 @@ public final class RunCoordinator {
         active = null;
         generation.incrementAndGet();
         host.handler().removeCallbacks(loop);
-        TaskRunner next = pending.peek();
-        if (next != null && !runner.chainShouldContinue()) {
-            // 软失败收尾（残页/弹窗在前台，需要人工确认）：丢弃剩余队列，不再自动叠加操作。
-            // 真机 2026-11-17 06:42 welfare「未能确认返回后的奖励」后 forest 照常启动，
-            // 广告页还盖在屏上——用户明确反馈「起点没完成就跑森林」。
-            Diag.i("MarioAdDiag", "run finish id=" + runner.id() + " next=blocked pending="
-                    + pending.size());
-            Diag.i("MarioAdDiag", "chain blocked by " + runner.id()
-                    + "（请手动处理类结果），剩余 " + pending.size() + " 个任务已停止自动执行。");
-            return;
-        }
-        Diag.i("MarioAdDiag", "run finish id=" + runner.id() + " next="
-                + (next == null ? "none" : next.id()));
-        if (next != null) activate(pending.poll());
+        Diag.i("MarioAdDiag", "run finish id=" + runner.id());
     }
 }

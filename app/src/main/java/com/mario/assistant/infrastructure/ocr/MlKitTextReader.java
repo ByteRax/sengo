@@ -11,6 +11,7 @@ import com.google.mlkit.vision.text.TextRecognizer;
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions;
 import com.mario.assistant.domain.model.TextBlock;
 import com.mario.assistant.infrastructure.a11y.A11yScreenshot;
+import com.mario.assistant.infrastructure.ui.Diag;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
@@ -18,10 +19,17 @@ import java.util.function.IntConsumer;
 
 /** 截图 + ML Kit 中文识别；串行执行，回调统一回到扫描线程。 */
 public final class MlKitTextReader {
+    private static final String TAG = "MarioAdDiag";
+    /** 单轮截图+识别的正常耗时在百毫秒~秒级；超过该值视为回调失联（真机 2026-11-22 连续收取
+     *  ~190 位好友后截图回调一度静默丢失，busy 永真导致所有 tick 静默空转、无任何日志）。 */
+    private static final long OCR_TIMEOUT_MS = 6000;
+
     private final A11yScreenshot screenshots;
     private final Handler handler;
     private TextRecognizer recognizer;
     private boolean busy;
+    /** 每个 recognize 轮次自增；看门狗与回调都以代际判断自己是否仍然有效。 */
+    private int epoch;
 
     public MlKitTextReader(A11yScreenshot screenshots, Handler handler) {
         this.screenshots = screenshots;
@@ -39,17 +47,31 @@ public final class MlKitTextReader {
             return;
         }
         busy = true;
+        final int call = ++epoch;
+        // 看门狗：回调失联时按失败帧放行，避免 busy 永真卡死整条流水线；晚到的真回调按过期丢弃。
+        handler.postDelayed(() -> {
+            if (call != epoch || !busy) return;
+            busy = false;
+            Diag.i(TAG, "OCR watchdog fired: no callback in " + OCR_TIMEOUT_MS + "ms");
+            done.accept(null);
+        }, OCR_TIMEOUT_MS);
         screenshots.capture(new A11yScreenshot.Callback() {
             @Override public void onBitmap(Bitmap image) {
+                if (call != epoch || !busy) {
+                    image.recycle();
+                    return;
+                }
                 if (recognizer == null) {
                     recognizer = TextRecognition.getClient(new ChineseTextRecognizerOptions.Builder().build());
                 }
                 recognizer.process(InputImage.fromBitmap(image, 0))
                         .addOnSuccessListener(text -> handler.post(() -> {
+                            if (call != epoch || !busy) return;
                             busy = false;
                             done.accept(toBlocks(text));
                         }))
                         .addOnFailureListener(error -> handler.post(() -> {
+                            if (call != epoch || !busy) return;
                             busy = false;
                             done.accept(null);
                         }))
@@ -57,8 +79,9 @@ public final class MlKitTextReader {
             }
 
             @Override public void onFailure(int errorCode) {
-                busy = false;
                 handler.post(() -> {
+                    if (call != epoch || !busy) return;
+                    busy = false;
                     if (screenshotFailure != null) screenshotFailure.accept(errorCode);
                     else done.accept(null);
                 });

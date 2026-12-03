@@ -17,7 +17,27 @@ public class EnergyPagePolicyTest {
         assertTrue(EnergyPagePolicy.isCollectAll("一键收能量"));
         assertTrue(EnergyPagePolicy.isCollectAll(" 一键收 "));
         assertFalse(EnergyPagePolicy.isCollectAll("用道具"));
+        assertFalse(EnergyPagePolicy.isCollectAll("一键收 用道具"));
         assertFalse(EnergyPagePolicy.isCollectAll(null));
+    }
+
+    @Test public void cardDialogRequiresTitleAndUseAction() {
+        assertTrue(EnergyPagePolicy.isDoubleClickCardDialog(Arrays.asList("限时双击卡", "立即使用", "用道具")));
+        assertFalse(EnergyPagePolicy.isDoubleClickCardDialog(Arrays.asList("用道具", "立即使用")));
+        assertFalse(EnergyPagePolicy.isDoubleClickCardDialog(Collections.singletonList("限时双击卡")));
+        assertFalse(EnergyPagePolicy.isDoubleClickCardDialog(null));
+    }
+
+    @Test public void messagePanelRequiresInputAndSend() {
+        assertTrue(EnergyPagePolicy.isMessagePanel(Arrays.asList("留言", "发送")));
+        assertFalse(EnergyPagePolicy.isMessagePanel(Arrays.asList("留言", "一键收")));
+        assertFalse(EnergyPagePolicy.isMessagePanel(Collections.singletonList("发送")));
+    }
+
+    @Test public void wateringPanelRequiresTitleAndSendAction() {
+        assertTrue(EnergyPagePolicy.isWateringPanel(Arrays.asList("请选择为TA浇水的克数", "送给 TA")));
+        assertFalse(EnergyPagePolicy.isWateringPanel(Arrays.asList("浇水", "送给TA")));
+        assertFalse(EnergyPagePolicy.isWateringPanel(Collections.singletonList("请选择为TA浇水的克数")));
     }
 
     @Test public void bubbleMustBePlainNumberInGrams() {
@@ -54,10 +74,36 @@ public class EnergyPagePolicyTest {
         assertFalse(EnergyPagePolicy.isForestHome(Collections.singletonList("上划找更多能量")));
     }
 
-    @Test public void stopsAfterThreeEmptyFriends() {
-        assertFalse(EnergyPagePolicy.shouldStop(1));
-        assertFalse(EnergyPagePolicy.shouldStop(2));
-        assertTrue(EnergyPagePolicy.shouldStop(3));
+    @Test public void stopsAfterEmptyFriendStreak() {
+        assertFalse(EnergyPagePolicy.shouldStop(EnergyPagePolicy.MAX_EMPTY_FRIENDS - 1));
+        assertTrue(EnergyPagePolicy.shouldStop(EnergyPagePolicy.MAX_EMPTY_FRIENDS));
+    }
+
+    @Test public void energyEntryTapsBoxCenter() {
+        // 真机 2026-11-22：OCR 框 (924,1687)-(1183,1757)，框中心即按钮热区中心；
+        // 旧「左移 0.28 框宽」落点 (852,1673) 在按钮左缘 (≈888) 之外，点击无效。
+        int[] p = EnergyPagePolicy.energyEntryTapPoint(924, 1687, 1183, 1757);
+        assertEquals(1053, p[0]);
+        assertEquals(1722, p[1]);
+    }
+
+    @Test public void friendTreePageIsNotTheList() {
+        // 真机 2026-11-22：好友森林页 footer 也有「上划找更多能量」，仅靠它会误判成列表；
+        // 道具栏/待收文案是好友页独有。
+        assertTrue(EnergyPagePolicy.isFriendTreePage(Arrays.asList("用道具", "浇水")));
+        assertTrue(EnergyPagePolicy.isFriendTreePage(Collections.singletonList("TA待收的能量 20g")));
+        assertFalse(EnergyPagePolicy.isFriendTreePage(Arrays.asList("一键收", "上划找更多能量")));
+        assertFalse(EnergyPagePolicy.isFriendTreePage(Collections.singletonList("森林广场")));
+    }
+
+    @Test public void friendCanvasSwipeStaysInSafeCorridor() {
+        // 真机 2026-11-22（1200x2608）：中缝 x=858 避开气泡带（最右气泡 x≈690/810）与
+        // 一键收/道具栏（x≥888）、倒计时气泡（x≥910）；终点 y=899 落在气泡带（y≤790）下方的空区。
+        int[] s = EnergyPagePolicy.friendCanvasSwipe(1200, 2608);
+        assertEquals(858, s[0]);
+        assertEquals(1898, s[1]);
+        assertEquals(858, s[2]);
+        assertEquals(899, s[3]);
     }
 
     @Test public void friendBudgetCapsRunawaySwiping() {

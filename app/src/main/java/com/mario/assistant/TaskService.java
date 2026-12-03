@@ -2,10 +2,7 @@ package com.mario.assistant;
 
 import com.mario.assistant.application.RunCoordinator;
 import com.mario.assistant.application.RunHost;
-import com.mario.assistant.application.checkin.DailyCheckinRunner;
 import com.mario.assistant.application.forest.ForestEnergyRunner;
-import com.mario.assistant.application.forest.ForestTaskRunner;
-import com.mario.assistant.application.welfare.WelfareTaskRunner;
 
 import com.mario.assistant.infrastructure.a11y.A11yScreenshot;
 import com.mario.assistant.infrastructure.a11y.Gestures;
@@ -67,38 +64,10 @@ public final class TaskService extends AccessibilityService implements RunHost {
         coordinator = new RunCoordinator(this);
     }
     static TaskService connected() { return instance; }
-    void arm() {
-        if (scanHandler == null || coordinator == null) { save("识别线程未就绪，请稍后重试。"); return; }
-        scanHandler.post(() -> coordinator.start(new ForestTaskRunner(ForestTaskRunner.Mode.NORMAL)));
-    }
     /** 森林能量：收自己树上/边上的气泡，再逐个好友「一键收」。 */
     void armEnergy() {
         if (scanHandler == null || coordinator == null) { save("识别线程未就绪，请稍后重试。"); return; }
         scanHandler.post(() -> coordinator.start(new ForestEnergyRunner()));
-    }
-    void inspectReading() {
-        if (scanHandler == null || coordinator == null) { save("识别线程未就绪，请稍后重试。"); return; }
-        save("准备识别起点福利中心。");
-        scanHandler.post(() -> {
-            // 只停森林流程；前台服务保持（识别流程自身的冻结豁免依赖它）
-            coordinator.detach();
-            coordinator.start(new WelfareTaskRunner());
-        });
-    }
-    /** 每日签到：按名单逐个 APP 自动签到，单个失败跳过继续。 */
-    void armCheckin() {
-        if (scanHandler == null || coordinator == null) { save("识别线程未就绪，请稍后重试。"); return; }
-        scanHandler.post(() -> coordinator.start(new DailyCheckinRunner()));
-    }
-    /** 一键自动化：每日签到 → 起点任务 → 森林能量 → 森林任务，前一个收尾后自动接续。 */
-    void armAutomation() {
-        if (scanHandler == null || coordinator == null) { save("识别线程未就绪，请稍后重试。"); return; }
-        save("一键自动化：每日签到 → 起点任务 → 森林能量 → 森林任务。");
-        scanHandler.post(() -> coordinator.startChain(
-                new DailyCheckinRunner(),
-                new WelfareTaskRunner(),
-                new ForestEnergyRunner(),
-                new ForestTaskRunner(ForestTaskRunner.Mode.NORMAL)));
     }
     void cancel() {
         if (scanHandler != null) scanHandler.post(() -> coordinator.stop("已停止。"));
@@ -133,24 +102,6 @@ public final class TaskService extends AccessibilityService implements RunHost {
         foregroundActive = false;
         stopForeground(true);
         Diag.i("MarioAdDiag", "stopForeground");
-    }
-    /** 仅调试桥使用：直接进入恢复流程，验证从支付宝内页/背包回到奖励页。 */
-    boolean debugForestRecover() {
-        if (scanHandler == null || coordinator == null) return false;
-        scanHandler.post(() -> coordinator.start(new ForestTaskRunner(ForestTaskRunner.Mode.DEBUG_RECOVER)));
-        return true;
-    }
-    /** 仅调试桥使用：模拟进入「找能量」页后的浏览阶段，验证「一键收」识别。 */
-    boolean debugForestCollect() {
-        if (scanHandler == null || coordinator == null) return false;
-        scanHandler.post(() -> coordinator.start(new ForestTaskRunner(ForestTaskRunner.Mode.DEBUG_COLLECT)));
-        return true;
-    }
-    /** 仅调试桥使用：停在森林寻宝页时直接验证签到/逛逛/抽奖子流程。 */
-    boolean debugForestTreasure() {
-        if (scanHandler == null || coordinator == null) return false;
-        scanHandler.post(() -> coordinator.start(new ForestTaskRunner(ForestTaskRunner.Mode.DEBUG_TREASURE)));
-        return true;
     }
     @Override public long now() { return SystemClock.elapsedRealtime(); }
     @Override public Handler handler() { return scanHandler; }

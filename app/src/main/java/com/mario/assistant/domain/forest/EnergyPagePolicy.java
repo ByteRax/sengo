@@ -13,9 +13,9 @@ import java.util.regex.Pattern;
  */
 public final class EnergyPagePolicy {
     /** 单次试运行最多切换多少位好友，防止在好友链上无限上滑。 */
-    public static final int MAX_FRIENDS = 30;
-    /** 连续多少位好友没有可收能量就收尾。 */
-    public static final int MAX_EMPTY_FRIENDS = 3;
+    public static final int MAX_FRIENDS = 1000;
+    /** 连续多少位好友没有可收能量就收尾（真机 2026-11-22：100 连空扫不到画布中后段的可收好友，放宽到 600）。 */
+    public static final int MAX_EMPTY_FRIENDS = 600;
     /** 自己树上/边上最多点几个能量气泡。 */
     public static final int MAX_SELF_BUBBLES = 8;
     /** 同一位好友最多点几次「一键收」（有些好友有两批能量）。 */
@@ -28,7 +28,50 @@ public final class EnergyPagePolicy {
 
     /** 收集全部能量的入口按钮。 */
     public static boolean isCollectAll(String text) {
-        return text != null && text.replace(" ", "").contains("一键收");
+        if (text == null) return false;
+        String normalized = text.replaceAll("\\s+", "");
+        return normalized.equals("一键收") || normalized.equals("一键收能量");
+    }
+
+    /** 道具确认弹窗必须同时识别标题和使用按钮，不能把好友页的「用道具」当作弹窗。 */
+    public static boolean isDoubleClickCardDialog(List<String> texts) {
+        if (texts == null) return false;
+        boolean title = false;
+        boolean use = false;
+        for (String text : texts) {
+            if (text == null) continue;
+            String normalized = text.replaceAll("\\s+", "");
+            if (normalized.contains("限时双击卡")) title = true;
+            if (normalized.contains("立即使用")) use = true;
+        }
+        return title && use;
+    }
+
+    /** 好友留言面板同时显示输入提示与发送按钮。 */
+    public static boolean isMessagePanel(List<String> texts) {
+        if (texts == null) return false;
+        boolean message = false;
+        boolean send = false;
+        for (String text : texts) {
+            if (text == null) continue;
+            String normalized = text.replaceAll("\\s+", "");
+            if (normalized.equals("留言")) message = true;
+            if (normalized.equals("发送")) send = true;
+        }
+        return message && send;
+    }
+
+    public static boolean isWateringPanel(List<String> texts) {
+        if (texts == null) return false;
+        boolean title = false;
+        boolean send = false;
+        for (String text : texts) {
+            if (text == null) continue;
+            String normalized = text.replaceAll("\\s+", "");
+            if (normalized.contains("浇水") && normalized.contains("克数")) title = true;
+            if (normalized.contains("送给TA")) send = true;
+        }
+        return title && send;
     }
 
     /** 好友森林页锚点：上划提示只在好友页出现。 */
@@ -36,6 +79,24 @@ public final class EnergyPagePolicy {
         if (texts == null) return false;
         for (String text : texts) {
             if (text != null && text.contains("上划找更多能量")) return true;
+        }
+        return false;
+    }
+
+    /**
+     * 单个好友的森林页（区别于「找能量」列表）。
+     *
+     * <p>真机取证（2026-11-22）：好友森林页底部同样有「上划找更多能量」，仅靠 isFriendPage
+     * 会把好友页误判成列表继续上滑；上滑会经过其能量气泡与右侧道具栏，实测误触了「限时双击卡」。
+     * 「用道具/送道具/浇水/留言/TA待收」是好友页独有的文案，列表页没有。</p>
+     */
+    public static boolean isFriendTreePage(List<String> texts) {
+        if (texts == null) return false;
+        for (String text : texts) {
+            if (text == null) continue;
+            if (text.contains("用道具") || text.contains("送道具")
+                    || text.contains("浇水") || text.contains("留言")
+                    || text.contains("TA待收")) return true;
         }
         return false;
     }
@@ -102,6 +163,31 @@ public final class EnergyPagePolicy {
     /** 连续空好友数达到阈值即收尾。 */
     public static boolean shouldStop(int emptyFriends) {
         return emptyFriends >= MAX_EMPTY_FRIENDS;
+    }
+
+    /**
+     * 「找能量」入口的点击落点：OCR 框中心。
+     *
+     * <p>真机取证（2026-11-22 / 25102RKBEC / 屏 1200x2608）：入口是橙色胶囊按钮（左侧含手势图标），
+     * OCR 框「找能量 >」框住按钮中部的文字串，框中心正好落在按钮热区内。
+     * 旧机型「框左移 0.28 框宽、上移 0.2 框高」的落点在本机会点进按钮左缘外的画布死区，
+     * 点击后页面不跳转，runner 会陷入无限重试。</p>
+     */
+    public static int[] energyEntryTapPoint(int left, int top, int right, int bottom) {
+        return new int[]{(left + right) / 2, (top + bottom) / 2};
+    }
+
+    /**
+     * 好友森林页翻页滑动（「上划找更多能量」）的安全通道：x=0.715w，起点 0.728h，终点 0.345h。
+     *
+     * <p>真机取证（2026-11-22 / 1200x2608）：能量气泡带在 x 0.08~0.68、y 0.17~0.30（各页有差异）；
+     * 右侧 x≥0.74w 是「一键收/用道具/浇水」按钮栏，x≥0.76w 是倒计时气泡。旧滑动终点 (0.5w, 0.25h)
+     * 正落在气泡带里，被画布判定为点击气泡，误开「限时双击卡」。中缝 x=0.715w 两侧各留 ≥50px 空隙，
+     * 终点 (0.345w 高度) 四周均为无交互空区，起终点都不落任何可点元素。</p>
+     */
+    public static int[] friendCanvasSwipe(int width, int height) {
+        int x = (int) (width * 0.715);
+        return new int[]{x, (int) (height * 0.728), x, (int) (height * 0.345)};
     }
 
     public static boolean reachedFriendBudget(int visited) {

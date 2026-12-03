@@ -31,7 +31,6 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.function.Consumer;
 
 /** 马里奥像素风主界面：游戏 HUD + 分组按钮 + SMB 对话底板运行结果。 */
 public final class MainActivity extends Activity {
@@ -40,6 +39,8 @@ public final class MainActivity extends Activity {
     private TextView hudRun;
     private TextView hudState;
     private TextView resultStatus;
+    private TextView runControl;
+    private boolean displayedBusy;
     private FrameLayout stage;
     private ImageView hero;
     private ImageView pickupCoin;
@@ -52,6 +53,14 @@ public final class MainActivity extends Activity {
     private final List<Long> skyCoinPeriods = new ArrayList<>();
     private final List<ValueAnimator> spins = new ArrayList<>();
     private final Runnable coinAction = this::collectCoin;
+    private final Runnable statusAction = new Runnable() {
+        @Override public void run() {
+            TaskService service = TaskService.connected();
+            boolean busy = service != null && service.busy();
+            if (busy != displayedBusy) refreshAll(accessibilityEnabled());
+            ticker.postDelayed(this, 500);
+        }
+    };
 
     @Override public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -79,33 +88,26 @@ public final class MainActivity extends Activity {
                 .setNeutralButton("其他权限", (d, w) -> startActivity(overlaySettingsIntent()))
                 .setPositiveButton("明白了", null)
                 .show());
-        TextView automation = runButton("自动化", Sprites.mario(), MarioTheme.BRICK,
-                null, null, true, TaskService::armAutomation);
-        LinearLayout topRow = new LinearLayout(this);
-        topRow.addView(stretch(automation));
-        topRow.addView(gap(10));
-        topRow.addView(stretch(hint));
-        root.addView(stacked(topRow, 16, 10));
-
-        root.addView(stacked(section("任务试运行"), 14, 6));
-        View checkinCell = gridRunButton("每日签到", Sprites.questionBlock(), MarioTheme.PIPE,
-                null, null, true, TaskService::armCheckin);
-        View readingCell = gridRunButton("起点任务", Sprites.coin(), MarioTheme.PIPE,
-                "未找到起点读书。", "com.qidian.QDReader", true, TaskService::inspectReading);
-        View forestCell = gridRunButton("森林任务", Sprites.mushroom(), MarioTheme.PIPE,
-                "未找到支付宝。", "com.eg.android.AlipayGphone", false, TaskService::arm);
-        View energyCell = gridRunButton("森林能量", Sprites.leaf(), MarioTheme.PIPE,
-                "未找到支付宝。", "com.eg.android.AlipayGphone", false, TaskService::armEnergy);
-        root.addView(gridRow(checkinCell, readingCell, energyCell));
-        root.addView(stacked(gridRow(forestCell), 10, 10));
-        TextView stop = MarioTheme.button(this, "停止运行",
-                PixelArt.sprite(this, Sprites.bomb(), 24), MarioTheme.DANGER, 17, 54);
-        stop.setOnClickListener(v -> {
+        root.addView(stacked(hint, 16, 10));
+        root.addView(stacked(section("森林能量"), 14, 6));
+        runControl = MarioTheme.button(this, "启动运行",
+                PixelArt.sprite(this, Sprites.leaf(), 24), MarioTheme.PIPE, 17, 54);
+        runControl.setOnClickListener(v -> {
             TaskService service = TaskService.connected();
-            if (service != null) service.cancel();
-            refreshAll(false);
+            if (service != null && service.busy()) {
+                service.cancel();
+                return;
+            }
+            Intent launch = getPackageManager().getLaunchIntentForPackage("com.eg.android.AlipayGphone");
+            if (service == null || launch == null) {
+                resultStatus.setText(service == null ? "请先开启无障碍服务。" : "未找到支付宝。");
+                return;
+            }
+            service.armEnergy();
+            prefs.edit().putInt("run_count", prefs.getInt("run_count", 0) + 1).apply();
+            startActivity(launch);
         });
-        root.addView(stacked(stop, 0, 10));
+        root.addView(stacked(runControl, 0, 10));
 
         root.addView(stacked(section("设置"), 8, 6));
         LinearLayout settings = new LinearLayout(this);
@@ -133,20 +135,12 @@ public final class MainActivity extends Activity {
         frame.addView(footer(), new FrameLayout.LayoutParams(-1, MarioTheme.dp(this, 74), Gravity.BOTTOM));
         setContentView(frame);
 
-        handleGestureCommand(getIntent());
         if (android.os.Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                         != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 1);
         }
-        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
-                && getIntent().getBooleanExtra("temporary_diagnostic_start", false)) {
-            new android.os.Handler(getMainLooper()).postDelayed(() -> {
-                TaskService service = TaskService.connected();
-                Intent launch = getPackageManager().getLaunchIntentForPackage("com.qidian.QDReader");
-                if (service != null && launch != null) { service.inspectReading(); startActivity(launch); }
-            }, 1500);
-        }
+
     }
 
     /** 云朵背景 + 游戏 HUD（服务 / RUN 金币计数 / 状态）+ 标题。 */
@@ -223,73 +217,6 @@ public final class MainActivity extends Activity {
 
     private TextView section(String text) {
         return MarioTheme.label(this, "▶ " + text, 13, 0xFFFFFFFF);
-    }
-
-    private TextView runButton(String text, Bitmap icon, int[] colors, String missing,
-                               String pkg, boolean overlayRequired, Consumer<TaskService> action) {
-        TextView button = MarioTheme.button(this, text, PixelArt.sprite(this, icon, 24), colors, 17, 54);
-        bindRun(button, missing, pkg, overlayRequired, action);
-        return button;
-    }
-
-    /** 九宫格任务格：图标在上、文案在下，供一行三列的紧凑布局复用同一套启动逻辑。 */
-    private TextView gridRunButton(String text, Bitmap icon, int[] colors, String missing,
-                                   String pkg, boolean overlayRequired, Consumer<TaskService> action) {
-        TextView button = MarioTheme.gridButton(this, text, PixelArt.sprite(this, icon, 24), colors, 13, 84);
-        bindRun(button, missing, pkg, overlayRequired, action);
-        return button;
-    }
-
-    /** 一行三列的任务格：不足三个时用等宽空位补齐，保持列对齐。 */
-    private View gridRow(View... cells) {
-        LinearLayout row = new LinearLayout(this);
-        for (int i = 0; i < 3; i++) {
-            if (i > 0) row.addView(gap(8));
-            View cell = i < cells.length ? cells[i] : new View(this);
-            row.addView(stretch(cell));
-        }
-        return row;
-    }
-
-    private void bindRun(TextView button, String missing, String pkg,
-                         boolean overlayRequired, Consumer<TaskService> action) {
-        button.setOnClickListener(v -> {
-            TaskService service = TaskService.connected();
-            // pkg 为空表示多应用流程（自动化/每日签到）：目标应用由各运行器自行唤起。
-            Intent launch = pkg == null ? null : getPackageManager().getLaunchIntentForPackage(pkg);
-            if (service == null || (pkg != null && launch == null)) {
-                resultStatus.setText(service == null ? "请先开启无障碍服务。" : missing);
-                return;
-            }
-            Runnable start = () -> {
-                action.accept(service);
-                if (launch != null) startActivity(launch);
-                prefs.edit().putInt("run_count", prefs.getInt("run_count", 0) + 1).apply();
-                refreshAll(true);
-            };
-            // Android 14+ 无可见窗口时后台启动 Activity 会被系统静默拦截（logcat: Abort background
-            // activity starts），叠加 MIUI 的「后台弹出界面」限制；缺少覆盖窗口权限时预先提示。
-            if (overlayRequired && !Settings.canDrawOverlays(this)) {
-                new AlertDialog.Builder(this)
-                        .setTitle("还差一项权限")
-                        .setMessage((pkg == null
-                                ? "流程需要在多个应用之间切换，系统会拦截后台启动其他应用。\n\n"
-                                : "跳转第三方广告后，系统会拦截后台启动起点。\n\n")
-                                + "请到 设置 → 应用管理 → Mario → 其他权限，\n"
-                                + "开启「后台弹出界面」和「显示悬浮窗」，再重新运行。")
-                        .setPositiveButton("去授权", (d, w) -> {
-                            try {
-                                startActivity(overlaySettingsIntent());
-                            } catch (RuntimeException e) {
-                                resultStatus.setText("无法打开授权页面，请手动到 其他权限 中开启。");
-                            }
-                        })
-                        .setNegativeButton("仍要继续", (d, w) -> start.run())
-                        .show();
-                return;
-            }
-            start.run();
-        });
     }
 
     private View resultBox() {
@@ -478,7 +405,7 @@ public final class MainActivity extends Activity {
         appendCheck(sb, battery, "省电策略：无限制");
         boolean all = a11y && notify && overlay && battery && (!isMiui() || Boolean.TRUE.equals(popup));
         if (!all) {
-            sb.append("\n未满足项请先修复。缺少悬浮窗或后台弹出界面时，跳转第三方广告后系统会拦截切回起点。\n")
+            sb.append("\n未满足项请先修复。请检查系统权限设置。\n")
                     .append("另：最近任务里锁定本应用，运行期间不要划掉。");
         }
         return sb.toString().trim();
@@ -550,34 +477,28 @@ public final class MainActivity extends Activity {
         TaskService service = TaskService.connected();
         hudService.setText(accessibilityEnabled ? "ON" : "OFF");
         hudService.setTextColor(accessibilityEnabled ? 0xFFB8FF7A : 0xFFFF6B5A);
-        hudState.setText(service != null && service.busy() ? "进行中" : "待命");
+        displayedBusy = service != null && service.busy();
+        hudState.setText(displayedBusy ? "进行中" : "待命");
+        runControl.setText(displayedBusy ? "停止运行" : "启动运行");
+        runControl.setBackground(MarioTheme.blockButtonBg(this, displayedBusy ? MarioTheme.DANGER : MarioTheme.PIPE));
+        runControl.setCompoundDrawablesWithIntrinsicBounds(
+                PixelArt.sprite(this, displayedBusy ? Sprites.bomb() : Sprites.leaf(), 24), null, null, null);
         hudRun.setText(" ×" + prefs.getInt("run_count", 0));
         resultStatus.setText(prefs.getString("last_result", "尚无运行记录。"));
-    }
-
-    /** debug 构建：adb 经 am start 直达手势指令；先退出界面避免遮挡目标窗口。 */
-    private void handleGestureCommand(Intent intent) {
-        if (intent == null || intent.getStringExtra("gesture_cmd") == null) return;
-        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0) return;
-        GestureBridge.queueGesture(intent, 700);
-        finish();
-    }
-
-    @Override protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent);
-        handleGestureCommand(intent);
     }
 
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
         refreshAll(accessibilityEnabled());
+        ticker.post(statusAction);
         startAnimations();
     }
 
     @Override protected void onPause() {
         super.onPause();
         resumed = false;
+        ticker.removeCallbacks(statusAction);
         stopAnimations();
     }
 }
